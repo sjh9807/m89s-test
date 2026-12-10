@@ -63,6 +63,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .counts div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
 .counts b{display:block;font-size:22px}.counts small{color:var(--mute);font-size:13px}
 #photoBox{margin-top:10px;background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:12px;text-align:center;color:var(--mute);font-size:14px}
+.vbox{margin-top:10px;background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:12px;text-align:center;color:var(--mute);font-size:14px}
 #photoBox img{max-width:100%;border-radius:8px;display:block;margin:0 auto 8px}
 </style>
 <section class="sec">
@@ -73,6 +74,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <div><b id="cVoice">0</b><small>음성 프레임</small></div>
 </div>
 <div id="photoBox">AI 사진을 받으면 여기에 표시됩니다.</div>
+<div id="voiceBox" class="vbox">음성을 녹음하면 여기서 들어 볼 수 있습니다.</div>
 </section>
 
 <style>
@@ -158,30 +160,68 @@ function on14(e){
     const cmd=f[4], d=f.slice(5,total-1);
     let s=cmd;for(const x of d)s+=x;const okc=(s&255)===f[total-1];
     n14++;$('cAA14').textContent=n14;
-    if(cmd===0x46){voice++;$('cVoice').textContent=voice;if(voice%25!==1)continue;}
+    if(cmd===0x46){voice++;opus.push(new Uint8Array(d));$('cVoice').textContent=voice;if(voice%25!==1)continue;}
     log('rx','받음',meaning(cmd,d)+(okc?'':' (체크섬 불일치)'),f);
   }
 }
+/* AA15 묶음: 52 58 + 길이(2) + 내용(길이) + 끝 2바이트
+   내용[0]=97 시작(내용[1..4]=전체 크기), 98 조각(내용[1..4]=위치, 내용[5..]=사진 데이터) */
+let buf15=[], pic=null, picSize=0, picGot=0, pkt15=0;
 function on15(e){
-  const v=new Uint8Array(e.target.value.buffer);aa15.push(v);aa15Len+=v.length;
+  const v=new Uint8Array(e.target.value.buffer);aa15Len+=v.length;buf15.push(...v);
   $('cAA15').textContent=aa15Len>1024?(aa15Len/1024).toFixed(1)+' KB':aa15Len+' B';
-  if(aa15.length<=3||aa15.length%50===0)log('rx','AA15','사진 조각 #'+aa15.length+' ('+v.length+'B)',v.slice(0,24));
-  clearTimeout(on15.t);on15.t=setTimeout(tryPhoto,1200);
+  while(buf15.length>=4){
+    if(!(buf15[0]===0x52&&buf15[1]===0x58)){const i=buf15.findIndex((b,k)=>b===0x52&&buf15[k+1]===0x58);if(i<0){buf15=[];break;}buf15=buf15.slice(i);continue;}
+    const len=(buf15[2]<<8)|buf15[3], total=4+len+2;
+    if(buf15.length<total)break;
+    const p=buf15.slice(4,4+len);buf15=buf15.slice(total);pkt15++;
+    const type=p[0], num=((p[1]<<24)|(p[2]<<16)|(p[3]<<8)|p[4])>>>0;
+    if(type===0x97){picSize=num;pic=new Uint8Array(num);picGot=0;log('rx','사진','AI 사진 전송 시작, 크기 '+num+'바이트',p);}
+    else if(type===0x98&&pic){const d=p.slice(5);const n=Math.max(0,Math.min(d.length,picSize-num));pic.set(d.slice(0,n),num);picGot=Math.max(picGot,num+n);}
+    else log('rx','AA15','기타 묶음 0x'+type.toString(16).toUpperCase(),p);
+  }
+  clearTimeout(on15.t);on15.t=setTimeout(showPhoto,picGot>=picSize&&picSize?100:1500);
 }
-function tryPhoto(){
-  const all=new Uint8Array(aa15Len);let o=0;for(const c of aa15){all.set(c,o);o+=c.length;}
-  let s=-1,e=-1;for(let i=0;i<all.length-1;i++){if(s<0&&all[i]===0xFF&&all[i+1]===0xD8)s=i;if(all[i]===0xFF&&all[i+1]===0xD9)e=i+2;}
+function showPhoto(){
   const box=$('photoBox');box.textContent='';
-  if(s>=0){
-    const url=URL.createObjectURL(new Blob([all.slice(s,e>s?e:all.length)],{type:'image/jpeg'}));
-    const img=new Image();img.src=url;img.alt='안경에서 받은 사진';
-    img.onerror=()=>{box.textContent='JPEG 시작은 찾았지만 그대로는 열리지 않음 — 조각마다 머리말이 붙어 있을 수 있어요. 기록을 복사해 Claude에게 보내 주세요.';};
-    box.append(img,document.createTextNode(`JPEG 발견: 시작 ${s}바이트, ${e>s?'끝 '+e+'바이트':'끝 표시 없음'} / 총 ${aa15Len}바이트`));
-    log('rx','사진',`JPEG 복원 시도 (총 ${aa15Len}B, 조각 ${aa15.length}개)`);
-  }else{box.textContent=`조각 ${aa15.length}개, ${aa15Len}바이트 받음 — JPEG 시작 표시(FF D8)를 못 찾음. 첫 조각: ${hex(aa15[0].slice(0,16))}`;log('rx','AA15','JPEG 시작 표시 없음, 첫 조각 머리 '+hex(aa15[0].slice(0,16)));}
+  if(!pic){box.textContent='사진 시작 신호(0x97)를 받지 못했습니다.';return;}
+  const url=URL.createObjectURL(new Blob([pic],{type:'image/jpeg'}));
+  const img=new Image();img.alt='안경에서 받은 AI 사진';img.src=url;
+  img.onload=()=>{cap.textContent=`AI 사진 ${img.naturalWidth}×${img.naturalHeight}, ${picSize}바이트 (받은 양 ${Math.round(picGot/picSize*100)}%)`;log('rx','사진',cap.textContent);};
+  img.onerror=()=>{cap.textContent='사진 복원 실패 — 기록을 복사해 Claude에게 보내 주세요.';log('err','사진','복원 실패, 앞부분 '+hex(pic.slice(0,16)));};
+  const cap=document.createElement('div');cap.textContent='복원 중…';
+  box.append(img,cap);
+}
+/* 음성: 0x46 내용 = Opus 패킷(16kHz 모노, 20ms) → Ogg Opus로 묶어 재생 */
+let opus=[];
+const CRC=(()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let r=i<<24;for(let j=0;j<8;j++)r=(r&0x80000000)?((r<<1)^0x04C11DB7):(r<<1);t[i]=r>>>0;}return t;})();
+function oggPage(packets,granule,seq,flag){
+  const segs=[];for(const p of packets){let n=p.length;while(n>=255){segs.push(255);n-=255;}segs.push(n);}
+  const body=packets.reduce((a,p)=>a+p.length,0), h=27+segs.length, pg=new Uint8Array(h+body), dv=new DataView(pg.buffer);
+  pg.set([0x4F,0x67,0x67,0x53,0,flag]);dv.setUint32(6,granule%4294967296,true);dv.setUint32(10,Math.floor(granule/4294967296),true);
+  dv.setUint32(14,0x4D383953,true);dv.setUint32(18,seq,true);pg[26]=segs.length;pg.set(segs,27);
+  let o=h;for(const p of packets){pg.set(p,o);o+=p.length;}
+  let c=0;for(const b of pg)c=((c<<8)^CRC[((c>>>24)^b)&255])>>>0;dv.setUint32(22,c,true);return pg;
+}
+function makeOgg(pk){
+  const head=new Uint8Array(19);head.set([...'OpusHead'].map(c=>c.charCodeAt(0)));head[8]=1;head[9]=1;new DataView(head.buffer).setUint32(12,16000,true);
+  const vendor=new TextEncoder().encode('M89S');const tags=new Uint8Array(8+4+vendor.length+4);tags.set([...'OpusTags'].map(c=>c.charCodeAt(0)));new DataView(tags.buffer).setUint32(8,vendor.length,true);tags.set(vendor,12);
+  const pages=[oggPage([head],0,0,2),oggPage([tags],0,1,0)];let seq=2,g=0;
+  for(let i=0;i<pk.length;i+=50){const part=pk.slice(i,i+50);g+=part.length*960;pages.push(oggPage(part,g,seq++,i+50>=pk.length?4:0));}
+  return new Blob(pages,{type:'audio/ogg'});
+}
+function showVoice(){
+  const box=$('voiceBox');box.textContent='';
+  if(!opus.length){box.textContent='받은 음성이 없습니다.';return;}
+  const a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(makeOgg(opus));a.style.width='100%';
+  const cap=document.createElement('div');cap.textContent=`음성 ${opus.length}개 패킷, 약 ${(opus.length*0.02).toFixed(1)}초 — ▶를 눌러 들어 보세요`;
+  a.onerror=()=>{cap.textContent='재생 실패 — 기록을 복사해 Claude에게 보내 주세요.';};
+  box.append(a,cap);log('rx','음성',`녹음 ${opus.length}개 패킷 묶음 완료`);
 }
 async function send(cmd,data,label){
   if(!wch||busy)return;busy=true;const f=frame(cmd,data);
+  if(cmd===0x57){opus=[];$('voiceBox').textContent='녹음 중… 안경에 대고 말해 보세요';}
+  if(cmd===0x56)setTimeout(showVoice,400);
   try{
     if(wch.properties.write&&wch.writeValueWithResponse)await wch.writeValueWithResponse(f);
     else await wch.writeValueWithoutResponse(f);
