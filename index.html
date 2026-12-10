@@ -37,7 +37,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .warn{display:none;background:color-mix(in srgb,var(--bad) 12%,var(--card));border:1px solid var(--bad);border-radius:12px;padding:12px 14px;margin:12px 0;font-size:15px}
 </style>
 <h1>M89S 명령 시험기</h1>
-<p class="sub">안경(M89-S-3F0A)에 버튼으로 명령을 보내고, 응답을 한글로 풀어 봅니다.</p>
+<p class="sub">안경(M89-S-3F0A)에 버튼으로 명령을 보내고, 응답을 한글로 풀어 봅니다. (v3)</p>
 <div class="stat"><span class="dot" id="dot"></span><div><b id="stTitle">연결 안 됨</b><small id="stSub">nRF Connect는 먼저 DISCONNECT 해 주세요</small></div></div>
 <button id="connect">안경 연결하기</button>
 <div class="warn" id="warn"></div>
@@ -56,6 +56,21 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <h2>명령 보내기</h2>
 <div class="grid" id="cmds"></div>
 <div class="custom"><input id="raw" placeholder="직접: 명령번호 내용 (예: 55 00)" autocomplete="off"><button id="rawSend" disabled>보내기</button></div>
+</section>
+
+<style>
+#styles button{min-height:48px}
+#styleAuto{grid-column:1/-1;border:2px solid var(--acc)}
+.res{width:100%;border-collapse:collapse;margin-top:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:14px}
+.res th,.res td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+.res th{color:var(--mute);font-weight:600;font-size:13px}
+.note{color:var(--mute);font-size:13px;margin:6px 0 0}
+</style>
+<section class="sec">
+<h2>AI 사진 스타일 시험 (v3)</h2>
+<div class="grid" id="styles"></div>
+<p class="note">사진 찍기 명령(0x22) 뒤의 값을 바꿔 봅니다. 0x30 = 일반 사진, 0x31 = AI 사진(320×180). 더 큰 AI 사진이 오는 값이 있는지 찾는 시험입니다.</p>
+<table class="res"><thead><tr><th>값</th><th>응답</th><th>안경 저장</th><th>받은 사진</th></tr></thead><tbody id="resBody"><tr><td colspan="4" style="color:var(--mute)">아직 시험 전</td></tr></tbody></table>
 </section>
 
 <style>
@@ -125,7 +140,7 @@ function log(kind,tag,msg,bytes){
 }
 function setState(on,title,sub){$('dot').classList.toggle('on',on);$('stTitle').textContent=title;$('stSub').textContent=sub;
   $('connect').textContent=on?'연결 끊기':'안경 연결하기';$('connect').classList.toggle('off',on);
-  document.querySelectorAll('#cmds button,#rawSend').forEach(b=>b.disabled=!on);}
+  document.querySelectorAll('#cmds button,#styles button,#rawSend').forEach(b=>b.disabled=!on);}
 function warn(t){const w=$('warn');w.textContent=t;w.style.display=t?'block':'none';}
 
 function meaning(cmd,d){
@@ -134,13 +149,15 @@ function meaning(cmd,d){
     case 0x64:{const s=new TextDecoder().decode(new Uint8Array(d)).split('\0').filter(Boolean);return '제조사 코드 '+s.join(' / ');}
     case 0x59:return `안경 시계 20${String(d[0]).padStart(2,'0')}-${d[1]}-${d[2]} ${d[3]}:${String(d[4]).padStart(2,'0')}:${String(d[5]).padStart(2,'0')}`;
     case 0xF8:return '버튼 이벤트(추정)';
-    case 0x22:return '사진 촬영 응답, 값 '+d[0];
+    case 0x22:if(curStyle!=null&&styleRes[curStyle])styleRes[curStyle].resp='값 '+d[0],renderRes();return '사진 촬영 응답, 값 '+d[0];
     case 0x45:return d[0]?'상태: 촬영 중':'상태: 촬영 끝';
-    case 0x42:return `썸네일 개수 ${(d[0]<<8)|d[1]}장`;
+    case 0x42:{const n=(d[0]<<8)|d[1];
+      if(curStyle!=null&&styleRes[curStyle]&&thumbStart!=null){styleRes[curStyle].saved=n>thumbStart?`저장됨(+${n-thumbStart})`:'저장 안 됨';renderRes();}
+      lastThumb=n;return `썸네일 개수 ${n}장`;}
     case 0x40:return '사진 개수 응답 → '+(d.length>=2?((d[0]<<8)|d[1])+'장(추정)':hex(d));
     case 0x46:return '음성 데이터 '+d.length+'바이트';
-    case 0x97:return '음성 시작 알림';
-    case 0x99:return '음성 끝 알림';
+    case 0x97:return '0x97 시작 신호';
+    case 0x99:return '0x99 끝 신호';
     case 0x25:return 'Wi-Fi 이름: '+new TextDecoder().decode(new Uint8Array(d)).replace(/\0/g,'');
     case 0x57:return '음성 인식 시작 응답';
     case 0x56:return '음성 인식 중지 응답';
@@ -176,21 +193,46 @@ function on15(e){
     if(buf15.length<total)break;
     const p=buf15.slice(4,4+len);buf15=buf15.slice(total);pkt15++;
     const type=p[0], num=((p[1]<<24)|(p[2]<<16)|(p[3]<<8)|p[4])>>>0;
-    if(type===0x97){picSize=num;pic=new Uint8Array(num);picGot=0;log('rx','사진','AI 사진 전송 시작, 크기 '+num+'바이트',p);}
+    if(type===0x97){picSize=num;pic=new Uint8Array(num);picGot=0;picStyle=curStyle;picShown=false;log('rx','사진','AI 사진 전송 시작, 크기 '+num+'바이트'+(picStyle!=null?' (값 0x'+picStyle.toString(16).toUpperCase()+')':''),p);}
     else if(type===0x98&&pic){const d=p.slice(5);const n=Math.max(0,Math.min(d.length,picSize-num));pic.set(d.slice(0,n),num);picGot=Math.max(picGot,num+n);}
+    else if(type===0x99){log('rx','사진','AI 사진 전송 끝(0x99)',p);clearTimeout(on15.t);showPhoto();continue;}
     else log('rx','AA15','기타 묶음 0x'+type.toString(16).toUpperCase(),p);
   }
-  clearTimeout(on15.t);on15.t=setTimeout(showPhoto,picGot>=picSize&&picSize?100:1500);
+  clearTimeout(on15.t);on15.t=setTimeout(showPhoto,picGot>=picSize&&picSize?300:1500);
 }
+let picStyle=null, picShown=false;
 function showPhoto(){
-  const box=$('photoBox');box.textContent='';
+  const box=$('photoBox');
   if(!pic){box.textContent='사진 시작 신호(0x97)를 받지 못했습니다.';return;}
+  if(picShown)return;picShown=true;
+  if(box.dataset.has!=='1'){box.textContent='';box.dataset.has='1';}
+  const st=picStyle, size=picSize, got=picGot;
   const url=URL.createObjectURL(new Blob([pic],{type:'image/jpeg'}));
   const img=new Image();img.alt='안경에서 받은 AI 사진';img.src=url;
-  img.onload=()=>{cap.textContent=`AI 사진 ${img.naturalWidth}×${img.naturalHeight}, ${picSize}바이트 (받은 양 ${Math.round(picGot/picSize*100)}%)`;log('rx','사진',cap.textContent);};
-  img.onerror=()=>{cap.textContent='사진 복원 실패 — 기록을 복사해 Claude에게 보내 주세요.';log('err','사진','복원 실패, 앞부분 '+hex(pic.slice(0,16)));};
-  const cap=document.createElement('div');cap.textContent='복원 중…';
-  box.append(img,cap);
+  const tag=st!=null?`[값 0x${st.toString(16).toUpperCase()}] `:'';
+  img.onload=()=>{const t=`${img.naturalWidth}×${img.naturalHeight}, ${size}바이트`;cap.textContent=`${tag}AI 사진 ${t} (받은 양 ${Math.round(got/size*100)}%)`;log('rx','사진',cap.textContent);
+    if(st!=null&&styleRes[st]){styleRes[st].photo=t;renderRes();}};
+  img.onerror=()=>{cap.textContent=tag+'사진 복원 실패 — 기록을 복사해 Claude에게 보내 주세요.';log('err','사진','복원 실패, 앞부분 '+hex(pic.slice(0,16)));
+    if(st!=null&&styleRes[st]){styleRes[st].photo='복원 실패 ('+size+'B)';renderRes();}};
+  const cap=document.createElement('div');cap.textContent='복원 중…';cap.style.marginBottom='14px';
+  box.prepend(img,cap);
+}
+/* v3: 스타일 값 시험 */
+let curStyle=null, thumbStart=null, lastThumb=null; const styleRes={};
+const STYLES=[0x31,0x32,0x33,0x34,0x35];
+function renderRes(){
+  const ks=Object.keys(styleRes).map(Number);if(!ks.length)return;
+  $('resBody').innerHTML=ks.map(k=>{const r=styleRes[k];return `<tr><td><b>0x${k.toString(16).toUpperCase()}</b></td><td>${r.resp}</td><td>${r.saved}</td><td>${r.photo}</td></tr>`;}).join('');
+}
+async function styleTest(s){
+  curStyle=s;thumbStart=lastThumb;styleRes[s]={resp:'없음',saved:'-',photo:'없음'};renderRes();
+  await send(0x22,[s],'AI 사진 스타일 0x'+s.toString(16).toUpperCase());
+}
+async function styleAuto(){
+  await send(0x40,[0x00],'사진 개수(기준)');await sleep(1500);
+  for(const s of STYLES){await styleTest(s);await sleep(7000);}
+  curStyle=null;
+  log('tx','끝','스타일 시험 완료 — 결과표를 확인하고 "기록 복사"로 Claude에게 보내 주세요');
 }
 /* 음성: 0x46 내용 = Opus 패킷(16kHz 모노, 20ms) → Ogg Opus로 묶어 재생 */
 let opus=[];
@@ -259,8 +301,11 @@ async function auto(){
   await send(0x56,[0x00],'음성 중지');log('tx','끝','자동 시험 완료 — "기록 복사"로 Claude에게 보내 주세요');
 }
 $('cmds').innerHTML=CMDS.map(c=>`<button id="b_${c.id}" disabled>${c.name}<small>${hex(frame(c.cmd,c.data)).replace(/ /g,'')}</small></button>`).join('')+'<button id="auto" disabled>▶ 자동 시험 (①~④ 차례로)<small>4초 간격, 음성은 5초 후 중지</small></button>';
-CMDS.forEach(c=>$('b_'+c.id).addEventListener('click',()=>send(c.cmd,c.data,c.name)));
-$('auto').addEventListener('click',auto);
+CMDS.forEach(c=>$('b_'+c.id).addEventListener('click',()=>{curStyle=null;send(c.cmd,c.data,c.name);}));
+$('auto').addEventListener('click',()=>{curStyle=null;auto();});
+$('styles').innerHTML=STYLES.map(s=>`<button id="s_${s}" disabled>값 0x${s.toString(16).toUpperCase()}<small>${hex(frame(0x22,[s])).replace(/ /g,'')}</small></button>`).join('')+'<button id="styleAuto" disabled>▶ 스타일 자동 시험 (0x31~0x35)<small>7초 간격, 약 40초</small></button>';
+STYLES.forEach(s=>$('s_'+s).addEventListener('click',()=>styleTest(s)));
+$('styleAuto').addEventListener('click',styleAuto);
 $('connect').addEventListener('click',connect);
 $('rawSend').addEventListener('click',()=>{
   const p=$('raw').value.trim().split(/[\s,]+/).filter(Boolean).map(x=>parseInt(x,16));
