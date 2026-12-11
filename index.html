@@ -37,7 +37,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .warn{display:none;background:color-mix(in srgb,var(--bad) 12%,var(--card));border:1px solid var(--bad);border-radius:12px;padding:12px 14px;margin:12px 0;font-size:15px}
 </style>
 <h1>M89S 명령 시험기</h1>
-<p class="sub">안경(M89-S-3F0A)에 버튼으로 명령을 보내고, 응답을 한글로 풀어 봅니다. (v3)</p>
+<p class="sub">안경(M89-S-3F0A)에 버튼으로 명령을 보내고, 응답을 한글로 풀어 봅니다. (v4)</p>
 <div class="stat"><span class="dot" id="dot"></span><div><b id="stTitle">연결 안 됨</b><small id="stSub">nRF Connect는 먼저 DISCONNECT 해 주세요</small></div></div>
 <button id="connect">안경 연결하기</button>
 <div class="warn" id="warn"></div>
@@ -56,6 +56,18 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <h2>명령 보내기</h2>
 <div class="grid" id="cmds"></div>
 <div class="custom"><input id="raw" placeholder="직접: 명령번호 내용 (예: 55 00)" autocomplete="off"><button id="rawSend" disabled>보내기</button></div>
+</section>
+
+<style>
+#wifi .grid button{min-height:52px}
+#wifiBox{margin-top:10px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:15px}
+#wifiBox b{font-family:ui-monospace,monospace;font-size:17px}
+#wifiBox a{color:var(--acc);font-weight:600;overflow-wrap:anywhere}
+</style>
+<section class="sec" id="wifi">
+<h2>안경 Wi-Fi 켜기 (v4)</h2>
+<div class="grid" id="wifiBtns"></div>
+<div id="wifiBox">버튼을 누르고 기록에 <b>Wi-Fi 이름</b>이 뜨는지 보세요. 이름이 뜨면 폰 Wi-Fi 설정에서 그 이름을 골라 비밀번호 <b>12345678</b>로 연결하세요.</div>
 </section>
 
 <style>
@@ -140,7 +152,7 @@ function log(kind,tag,msg,bytes){
 }
 function setState(on,title,sub){$('dot').classList.toggle('on',on);$('stTitle').textContent=title;$('stSub').textContent=sub;
   $('connect').textContent=on?'연결 끊기':'안경 연결하기';$('connect').classList.toggle('off',on);
-  document.querySelectorAll('#cmds button,#styles button,#rawSend').forEach(b=>b.disabled=!on);}
+  document.querySelectorAll('#cmds button,#styles button,#wifiBtns button,#rawSend').forEach(b=>b.disabled=!on);}
 function warn(t){const w=$('warn');w.textContent=t;w.style.display=t?'block':'none';}
 
 function meaning(cmd,d){
@@ -158,7 +170,8 @@ function meaning(cmd,d){
     case 0x46:return '음성 데이터 '+d.length+'바이트';
     case 0x97:return '0x97 시작 신호';
     case 0x99:return '0x99 끝 신호';
-    case 0x25:return 'Wi-Fi 이름: '+new TextDecoder().decode(new Uint8Array(d)).replace(/\0/g,'');
+    case 0x25:{const nm=new TextDecoder().decode(new Uint8Array(d)).replace(/[\0-\x1f]/g,' ').trim();showWifi(nm,d);return 'Wi-Fi 이름: '+nm;}
+    case 0x39:return 'Wi-Fi 정보 요청 응답 '+hex(d);
     case 0x57:return '음성 인식 시작 응답';
     case 0x56:return '음성 인식 중지 응답';
     case 0x55:return '기기 정보 응답';
@@ -306,6 +319,19 @@ $('auto').addEventListener('click',()=>{curStyle=null;auto();});
 $('styles').innerHTML=STYLES.map(s=>`<button id="s_${s}" disabled>값 0x${s.toString(16).toUpperCase()}<small>${hex(frame(0x22,[s])).replace(/ /g,'')}</small></button>`).join('')+'<button id="styleAuto" disabled>▶ 스타일 자동 시험 (0x31~0x35)<small>7초 간격, 약 40초</small></button>';
 STYLES.forEach(s=>$('s_'+s).addEventListener('click',()=>styleTest(s)));
 $('styleAuto').addEventListener('click',styleAuto);
+/* v4: 안경 Wi-Fi 켜기 (0x39) */
+const WIFI=[{n:'Wi-Fi 켜기 A',d:[0x00]},{n:'Wi-Fi 켜기 B',d:[0x01]}];
+function showWifi(nm,d){
+  const u='http://192.168.169.1/app/getfilelist';
+  $('wifiBox').innerHTML='';
+  const a=document.createElement('div');a.innerHTML='안경 Wi-Fi 이름: <b></b><br>비밀번호: <b>12345678</b>';a.querySelector('b').textContent=nm||'(이름 비어 있음)';
+  const b=document.createElement('p');b.style.margin='10px 0 0';b.textContent='① 폰 설정 → Wi-Fi에서 위 이름에 연결 ② 연결되면 아래 주소를 누르세요 (새 탭에서 열림)';
+  const l=document.createElement('a');l.href=u;l.target='_blank';l.rel='noopener';l.textContent=u;
+  const r=document.createElement('div');r.className='hex';r.style.marginTop='8px';r.textContent='받은 바이트: '+hex(d);
+  $('wifiBox').append(a,b,l,r);
+}
+$('wifiBtns').innerHTML=WIFI.map((w,i)=>`<button id="w_${i}" disabled>${w.n}<small>${hex(frame(0x39,w.d)).replace(/ /g,'')}</small></button>`).join('');
+WIFI.forEach((w,i)=>$('w_'+i).addEventListener('click',()=>{curStyle=null;send(0x39,w.d,w.n+' (0x39 '+hex(w.d)+')');}));
 $('connect').addEventListener('click',connect);
 $('rawSend').addEventListener('click',()=>{
   const p=$('raw').value.trim().split(/[\s,]+/).filter(Boolean).map(x=>parseInt(x,16));
